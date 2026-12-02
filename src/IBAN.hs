@@ -23,6 +23,7 @@ import System.IO
 import Data.ByteString.Char8                              ( ByteString )
 import qualified Data.ByteString                          as B
 import qualified Data.ByteString.Char8                    as B8
+import Control.Monad (replicateM_, replicateM, forM_)
 
 
 -- -----------------------------------------------------------------------------
@@ -32,10 +33,11 @@ import qualified Data.ByteString.Char8                    as B8
 -- Perform the m-test on 'number'. Use `div` and `mod` to extract digits from
 -- the number; do not use `show`, as it is too slow.
 mtest :: Int -> Int -> Bool
-mtest m number =
-  -- Implement the m-test here!
-  undefined
-
+mtest m number = go number 1 `mod` m == 0
+  where
+    go 0 _ = 0
+    go n c = let digit = n `mod` 10
+      in digit * c + go (n `div` 10) (c + 1)
 
 -- -----------------------------------------------------------------------------
 -- 1. Counting mode (3pt)
@@ -43,9 +45,31 @@ mtest m number =
 
 count :: Config -> IO Int
 count config = do
-  -- Implement count mode here!
-  undefined
+    let upper = cfgUpper config
+    let lower = cfgLower config
+    let total = upper - lower
+    let n     = cfgThreads config
+    let m     = cfgModulus config
 
+    counter <- newIORef (0 :: Int)
+    forkThreads n $ \i -> do
+      let start = lower + i * (total `div` n)
+      let end = lower + (i + 1) * (total `div` n)
+      let result = length [nr | nr <- [start .. end], mtest m nr]
+      updateCounter counter result
+
+    readIORef counter
+
+  where
+    updateCounter ref new' = do
+      ticket <- readForCAS ref
+      let old = peekTicket ticket
+      let new = old + new'
+        
+      (success, _) <- casIORef ref ticket new
+      if success
+        then return ()
+        else updateCounter ref new'
 
 -- -----------------------------------------------------------------------------
 -- 2. List mode (3pt)
