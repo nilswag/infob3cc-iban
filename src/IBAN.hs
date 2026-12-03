@@ -23,7 +23,7 @@ import System.IO
 import Data.ByteString.Char8                              ( ByteString )
 import qualified Data.ByteString                          as B
 import qualified Data.ByteString.Char8                    as B8
-import Control.Monad (replicateM_, replicateM, forM_)
+import Control.Monad (replicateM_, replicateM, forM_, when)
 
 
 -- -----------------------------------------------------------------------------
@@ -37,7 +37,7 @@ mtest m number = go number 1 `mod` m == 0
   where
     go 0 _ = 0
     go n c = let digit = n `mod` 10
-      in digit * c + go (n `div` 10) (c + 1)
+      in digit * c + go (n `div` 10) (c + 1) 
 
 -- -----------------------------------------------------------------------------
 -- 1. Counting mode (3pt)
@@ -46,16 +46,15 @@ mtest m number = go number 1 `mod` m == 0
 count :: Config -> IO Int
 count config = do
     let upper = cfgUpper config
-    let lower = cfgLower config
-    let total = upper - lower
-    let n     = cfgThreads config
-    let m     = cfgModulus config
+        lower = cfgLower config
+        total = upper - lower
+        n     = cfgThreads config
 
     counter <- newIORef (0 :: Int)
     forkThreads n $ \i -> do
       let start = lower + (i * total) `div` n
-      let end = lower + ((i + 1) * total) `div` n
-      let result = length [nr | nr <- [start .. end - 1], mtest m nr]
+          end = lower + ((i + 1) * total) `div` n
+          result = length [nr | nr <- [start .. end - 1], mtest (cfgModulus config) nr]
       updateCounter counter result
 
     readIORef counter
@@ -67,9 +66,7 @@ count config = do
       let new = old + new'
         
       (success, _) <- casIORef ref ticket new
-      if success
-        then return ()
-        else updateCounter ref new'
+      when (not success) $ updateCounter ref new'
 
 -- -----------------------------------------------------------------------------
 -- 2. List mode (3pt)
@@ -77,10 +74,26 @@ count config = do
 
 list :: Handle -> Config -> IO ()
 list handle config = do
-  -- Implement list mode here!
-  -- Remember to use "hPutStrLn handle" to write your output.
-  undefined
+  let upper = cfgUpper config
+      lower = cfgLower config
+      total = upper - lower
+      n     = cfgThreads config
 
+  handleMVar <- newMVar handle
+  sequenceMVar <- newMVar (1 :: Int)
+
+  forkThreads n $ \i -> do
+    let start = lower + (i * total) `div` n
+        end = lower + ((i + 1) * total) `div` n
+    
+    forM_  [nr | nr <- [start .. end - 1]] $ \nr -> do
+      let result = mtest (cfgModulus config) nr
+      when result $ do
+        handle' <- takeMVar handleMVar
+        sequence <- takeMVar sequenceMVar
+        hPutStrLn handle' (show sequence ++ " " ++ show nr)
+        putMVar sequenceMVar (sequence + 1)
+        putMVar handleMVar handle'
 
 -- -----------------------------------------------------------------------------
 -- 3. Search mode (4pt)
