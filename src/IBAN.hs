@@ -53,7 +53,7 @@ count config = do
 
     counter <- newIORef (0 :: Int)
     forkThreads n $ \i -> do
-      let start = lower + i * (total `div` n)
+      let start = lower + (i * total) `div` n
       let end = lower + ((i + 1) * total) `div` n
       let result = length [nr | nr <- [start .. end - 1], mtest m nr]
       updateCounter counter result
