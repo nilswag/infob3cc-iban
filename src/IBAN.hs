@@ -17,13 +17,13 @@ import Data.Atomics                                       ( readForCAS, casIORef
 import Data.IORef
 import Data.List                                          ( elemIndex )
 import Data.Word
-import Data.Maybe                                         ( fromJust )
+import Data.Maybe                                         ( fromJust, isJust )
 import System.Environment
 import System.IO
 import Data.ByteString.Char8                              ( ByteString )
 import qualified Data.ByteString                          as B
 import qualified Data.ByteString.Char8                    as B8
-import Control.Monad (replicateM_, replicateM, forM_, when)
+import Control.Monad (replicateM_, replicateM, forM_, when, unless)
 
 
 -- -----------------------------------------------------------------------------
@@ -66,7 +66,7 @@ count config = do
       let new = old + new'
         
       (success, _) <- casIORef ref ticket new
-      when (not success) $ updateCounter ref new'
+      unless success $ updateCounter ref new'
 
 -- -----------------------------------------------------------------------------
 -- 2. List mode (3pt)
@@ -99,30 +99,85 @@ list handle config = do
 -- 3. Search mode (4pt)
 -- -----------------------------------------------------------------------------
 
-data Queue a = Queue (MVar (List a)) (MVar (List a))
+data Queue a = Queue 
+  (MVar (List a)) -- front
+  (MVar (List a)) -- rear
 type List a = MVar (Item a)
 data Item a = Item a (List a)
 
 newQueue :: IO (Queue a)
 newQueue = do
-  hole <- newEmptyMVar
-  readLock <- newMVar hole
-  writeLock <- newMVar hole
-  return (Queue readLock writeLock)
+  -- initialize empty queue (renamed read-/writeLock for more clarity)
+  emptySlot <- newEmptyMVar
+  front <- newMVar emptySlot
+  rear <- newMVar emptySlot
+  return (Queue front rear)
 
 enqueue :: Queue a -> a -> IO ()
-enqueue (Queue _ writeLock) val = do
-  newHole <- newEmptyMVar
-  let item = Item val newHole
-  oldHole <- takeMVar writeLock
-  putMVar oldHole item
-  putMVar writeLock newHole
+enqueue (Queue _ rear) val =
+  modifyMVar_ rear $ \oldSlot -> do
+    newSlot <- newEmptyMVar -- create new empty slot at rear
+    putMVar oldSlot (Item val newSlot) -- insert new item
+    return newSlot
+
+dequeue :: Queue a -> IO a
+dequeue (Queue front _) = 
+  modifyMVar front $ \currentSlot -> do
+    Item value nextSlot <- readMVar currentSlot -- get item
+    return (nextSlot, value) -- pop item
+
+-- describes
+cutoff :: Int
+cutoff = 500
 
 search :: Config -> ByteString -> IO (Maybe Int)
 search config query = do
+  queue <- newQueue
+  enqueue queue $ (Just (cfgLower config, cfgUpper config))
 
-  return (Nothing)
+  result <- newEmptyMVar
+  pending <- newMVar (1 :: Int)
+  forkThreads (cfgThreads config) $ \_ -> worker queue result pending
+  takeMVar result
+  where
+    worker queue result pending = do
+      job <- dequeue queue
+      done <- isJust <$> tryReadMVar result
+      case job of
+        Just (start, end) | not done -> do
+          let chunkEnd = min end (start + cutoff)
 
+          when (chunkEnd < end) $ do
+            let mid = (chunkEnd + end) `div` 2
+            modifyMVar_ pending (return . (+2))
+            enqueue queue (Just (chunkEnd, mid))
+            enqueue queue (Just (mid, end))
+          
+          searchRange start chunkEnd result
+
+          found <- tryReadMVar result
+          remaining <- modifyMVar pending $ \n -> return (n-1, n-1)
+
+          if isJust found || remaining == 0
+            then do
+              _ <- tryPutMVar result Nothing
+              enqueue queue Nothing
+            else worker queue result pending
+        
+        _ -> enqueue queue Nothing
+
+    searchRange start end result = go start
+      where
+        go n = when (n < end) $ do
+          done <- isJust <$> tryReadMVar result
+          unless done $
+            if mtest (cfgModulus config) n && checkHash query (show n)
+              then do
+                _ <- tryPutMVar result (Just n)
+                return ()
+              else go (n + 1)
+
+      
 
 -- -----------------------------------------------------------------------------
 -- Starting framework
