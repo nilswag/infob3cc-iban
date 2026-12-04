@@ -99,10 +99,29 @@ list handle config = do
 -- 3. Search mode (4pt)
 -- -----------------------------------------------------------------------------
 
+data Queue a = Queue (MVar (List a)) (MVar (List a))
+type List a = MVar (Item a)
+data Item a = Item a (List a)
+
+newQueue :: IO (Queue a)
+newQueue = do
+  hole <- newEmptyMVar
+  readLock <- newMVar hole
+  writeLock <- newMVar hole
+  return (Queue readLock writeLock)
+
+enqueue :: Queue a -> a -> IO ()
+enqueue (Queue _ writeLock) val = do
+  newHole <- newEmptyMVar
+  let item = Item val newHole
+  oldHole <- takeMVar writeLock
+  putMVar oldHole item
+  putMVar writeLock newHole
+
 search :: Config -> ByteString -> IO (Maybe Int)
 search config query = do
-  -- Implement search mode here!
-  undefined
+
+  return (Nothing)
 
 
 -- -----------------------------------------------------------------------------
