@@ -132,21 +132,31 @@ cutoff = 500
 
 search :: Config -> ByteString -> IO (Maybe Int)
 search config query = do
+  -- create new queue and set up with lower and upper bounds
   queue <- newQueue
+
+  -- the queue holds Maybe (Int, Int), which are work items. enqueuuing Nothing
+  -- will stop the worker loop 
   enqueue queue $ (Just (cfgLower config, cfgUpper config))
 
+  -- setup result shared variable and pending shared variable
   result <- newEmptyMVar
-  pending <- newMVar (1 :: Int)
-  forkThreads (cfgThreads config) $ \_ -> worker queue result pending
-  takeMVar result
+  pending <- newMVar (1 :: Int) -- amount of jobs that aren't finished yet
+  forkThreads (cfgThreads config) $ \_ -> worker queue result pending -- start each worker loop
+  takeMVar result -- return result
+
   where
     worker queue result pending = do
+      -- get a j*b
       job <- dequeue queue
       done <- isJust <$> tryReadMVar result
+
       case job of
         Just (start, end) | not done -> do
+          -- limit chunks to cutoff or end of range
           let chunkEnd = min end (start + cutoff)
-
+          
+          -- split remainder into two chunks and enqueue the work
           when (chunkEnd < end) $ do
             let mid = (chunkEnd + end) `div` 2
             modifyMVar_ pending (return . (+2))
@@ -155,17 +165,24 @@ search config query = do
           
           searchRange start chunkEnd result
 
+          -- check if anything was found and lower remaining jobs
           found <- tryReadMVar result
           remaining <- modifyMVar pending $ \n -> return (n-1, n-1)
 
+          -- stop if account number is found or no jobs are remaining
+          -- otherwise keep worker loop alive
           if isJust found || remaining == 0
             then do
               _ <- tryPutMVar result Nothing
               enqueue queue Nothing
             else worker queue result pending
         
-        _ -> enqueue queue Nothing
+        -- if job was either the stop signal or if result is found,
+        -- stop and re-enqueue the stop signal
+        _ -> enqueue queue Nothing 
 
+    -- simple recursive loop for checking if account number is correct
+    -- while checking if a different worker found the correct number
     searchRange start end result = go start
       where
         go n = when (n < end) $ do
